@@ -1,0 +1,2 @@
+case,alpha,hidden_width,deepxde_mae,reference_mae,deepxde_max_abs,reference_max_abs,relative_l2_error
+example_4_2_width_20,0.750000,20,1.752392312896e-03,1.007860000000e-02,3.106585976236e-03,1.362500000000e-02,3.908444617243e-03

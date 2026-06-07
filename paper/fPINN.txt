@@ -1,0 +1,1921 @@
+fPINNs: Fractional Physics-Informed Neural Networks
+Guofei Pang∗, Lu Lu∗, and George Em Karniadakis†
+Division of Applied Mathematics, Brown University, Providence, RI 02912, USA
+Abstract
+Physics-informedneuralnetworks(PINNs), introducedin[1], areeﬀectiveinsolvinginteger-
+order partial diﬀerential equations (PDEs) based on scattered and noisy data. PINNs employ
+standard feedforward neural networks (NNs) with the PDEs explicitly encoded into the NN
+using automatic diﬀerentiation, while the sum of the mean-squared PDE-residuals and the
+mean-squared error in initial/boundary conditions is minimized with respect to the NN pa-
+rameters. Here we extend PINNs to fractional PINNs (fPINNs) to solve space-time fractional
+advection-diﬀusion equations (fractional ADEs), and we study systematically their conver-
+gence, hence explaining both of fPINNs and PINNs for ﬁrst time. Speciﬁcally, we demonstrate
+their accuracy and eﬀectiveness in solving multi-dimensional forward and inverse problems
+with forcing terms whose values are only known at randomly scattered spatio-temporal co-
+ordinates (black-box forcing terms). A novel element of the fPINNs is the hybrid approach
+that we introduce for constructing the residual in the loss function using both automatic
+diﬀerentiation for the integer-order operators and numerical discretization for the fractional
+operators. This approach bypasses the diﬃculties stemming from the fact that automatic dif-
+ferentiation is not applicable to fractional operators because the standard chain rule in integer
+calculus is not valid in fractional calculus. To discretize the fractional operators, we employ
+the Grünwald-Letnikov (GL) formula in one-dimensional fractional ADEs and the vector GL
+formula in conjunction with the directional fractional Laplacian in two- and three-dimensional
+fractional ADEs. We ﬁrst consider the one-dimensional fractional Poisson equation and com-
+pare the convergence of the fPINNs against the ﬁnite diﬀerence method (FDM). We present
+the solution convergence using both the meanL2 error as well as the standard deviation due
+to sensitivity to NN parameter initializations. Using diﬀerent GL formulas we observe ﬁrst-,
+second-, and third-order convergence rates for small size of training sets but the error saturates
+for larger training sets. We explain these results by analyzing the four sources of numerical
+errors due to discretization, sampling, NN approximation, and optimization. The total error
+decays monotonically (below10−5 for third order GL formula) but it saturates beyond that
+point due to the optimization error. We also analyze the relative balance between discretiza-
+tion and sampling errors and observe that the sampling size and the number of discretization
+points (auxiliary points) should be comparable to achieve the highest accuracy. As we increase
+the depth of the NN up to certain value, the mean error decreases and the standard deviation
+increases whereas the width has essentially no eﬀect unless its value is either too small or too
+large. We next consider time-dependent fractional ADEs and compare white-box (WB) and
+black-box (BB) forcing. We observe that for the WB forcing, our results are similar to the
+aforementioned cases, however, for the BB forcing fPINNs outperform FDM. Subsequently, we
+consider multi-dimensional time-, space-, and space-time-fractional ADEs using the directional
+fractional Laplacian and we observe relative errors of10−3 ∼ 10−4. Finally, we solve several
+inverse problems in 1D, 2D, and 3D to identify the fractional orders, diﬀusion coeﬃcients,
+and transport velocities and obtain accurate results given proper initializations even in the
+presence of signiﬁcant noise.
+Keywords: physics-informed learning machines; fractional advection-diﬀusion; fractional in-
+verse problem; parameter identiﬁcation; numerical error analysis.
+1 Introduction
+There have been several applications of fractional partial diﬀerential equations in modeling anoma-
+lous transport, i.e., systems exhibiting memory eﬀects, spatial nonlocality, or power-law charac-
+∗The ﬁrst two authors contributed equally to the work.
+†Corresponding author: george_karniadakis@brown.edu
+1
+arXiv:1811.08967v1  [physics.comp-ph]  20 Nov 2018
+===============
+teristics. Among these are solute transport in fractured and porous media [2, 3], acoustic wave
+propagation with frequency-dependent dissipation [4, 5, 6, 7], laminar and turbulent ﬂows [8, 9, 10],
+viscoelastic constitutive laws [11], just to mention a few. Fractional PDEs are phenomenological
+and hence they include parameters that need to be estimated using experiment data. These param-
+eters are the diﬀerentiation orders of the fractional derivatives (namely, fractional orders), which
+may determine the power-law asymptotic behavior of certain characteristic responses. For instance,
+for sub-diﬀusion in the porous media, the order of the time-fractional derivative determines the de-
+caying rate of the breakthrough curve for long-term observations. Identifying the fractional orders
+is challenging as solving the forward problems already requires high computational cost due to the
+convolution expressions of fractional derivatives and hence the full matrices involved. On the other
+hand, the ﬁeld- or experimental-measurements are usually sparse in spatio-temporal domain and
+may be polluted by noise as well. Identifying the fractional orders from sparse and noisy data is
+an important issue that has not been addressed adequately in the past.
+Machine learning methods are particularly eﬀective in solving data-driven forward and inverse
+problems of PDEs that involve black-box (BB) initial-boundary conditions and forcing terms. The
+BB here refers to function values measured only at speciﬁc spatio-temporal coordinates without
+explicit knowledge of the function. There have been some works on applying machine learning
+methods to discover the form of the integer-order PDEs [12, 13, 14, 15] using dictionaries of terms
+of various lengths. In this paper, we focus on the identiﬁcation of the parameters of fractional PDEs
+whose overall form is known but some coeﬃcients and most importantly the operators themselves
+are not known. The works on applying machine learning to parameter identiﬁcation problems can
+be mainly divided into two categories. The ﬁrst category exploits only the information of observed
+data in the spatio-temporal domain, and employs surrogate models such as Gaussian process re-
+gression (GP regression) [16], stochastic collocation methods [17], and feedforward neural networks
+(NNs) [18, 19] to approximate the mapping from the parameters to be identiﬁed to the numerical
+solutions of PDEs or their mismatch with observed data. The PDEs are numerically solved to
+obtain the training points, and hence the information from PDEs is used implicitly. In contrast,
+the second category utilizes the information from PDEsexplicitly by involving the diﬀerential op-
+erators of PDEs directly in the cost function to be optimized. The parameters to be identiﬁed,
+which appear in the diﬀerential operators, can be optimized by minimizing the cost function with
+respect to these parameters. For example, in [20], the parameters to be identiﬁed enter the nega-
+tive log-likelihood function of the GP regression in the form of some extra hyperparameters of the
+covariance functions. Subsequently, the same authors in [1] added the parameters to be identiﬁed
+to the loss function of the NN and optimized these parameters jointly with the NN weights and
+biases. Other examples include, but not limited to, [21, 22, 23].
+2
+===============
+Figure 1: fPINNs for solving integral, diﬀerential, and integro-diﬀerential equations. Here we
+choose speciﬁc integro-diﬀerential operators in the form of time- and/or space- fractional deriva-
+tives. fPINNs can incorporate both fractional-order and integer-order operators. In the PDE
+shown in the ﬁgure,f(·) is a function of operators. The abbreviations “SM” and “AD” represent
+spectral methods and automatic diﬀerentiation, respectively.
+In this paper, we focus on the NN approaches due to the high expressive power of NNs in
+function approximation [24, 25, 26, 27]. In particular, we concentrate on physics-informed neural
+networks (PINNs) [28, 29, 30, 1], which belong to the second aforementioned category. The recent
+applications of PINNs include (1) inferring the velocity and pressure ﬁelds from the concentra-
+tion ﬁeld of a passive scalar in solving the Navier-Stokes equations [31], and (2) identifying the
+distributed parameters of stochastic PDEs [21]. However, PINNs, despite their high ﬂexibility,
+cannot be directly applied to the solution of fractional PDEs, because the classical chain rule,
+which works rather eﬃciently in forward and backward propagation for NN, is not even valid in
+fractional calculus. We could consider a fractional version of chain rule, but it is in the form of
+an inﬁnite series, and hence it is computationally prohibitive. To overcome this diﬃculty here
+we propose an alternative method in the form of fractional PINNs (fPINNs). Speciﬁcally, we pro-
+pose fPINNs for solving integral, diﬀerential, and integro-diﬀerential equations, and more generally
+fPINNs can handle both fractional-order and integer-order operators. We employ the automatic
+diﬀerentiation technique to analytically derive the integer-order derivatives of NN output, while
+we approximate the fractional derivatives numerically using standard methods for the numerical
+discretization of fractional operators; an illustrative schematic is shown in Fig. 1. There are three
+attractive features of fPINNs.
+(1) They have superior accuracy for black-box and noisy forcing terms.When the
+forcing term is simply measured at scattered spatio-temporal points, interpolation has to
+be performed using standard numerical methods but this may introduce large interpolation
+errorsforsparsemeasurements. Incontrast, fPINNscanbypasstheforcingterminterpolation
+and instead construct the equation residual at these measurement points. Numerical results
+show that fPINNs can achieve higher solution accuracy for sparse measurements for both
+forward and inverse problems. Additionally, the noise in the data can be naturally taken into
+account by employing regularization techniques, such asL1, L2 and L∞regularization [32],
+early stopping [33], as well as dropout [34, 35].
+(2) They can easily handle high-dimensional, irregular-domain problems.Being in-
+herently data-driven, fPINNs do not rely on ﬁxed meshes or grids, and thus they have higher
+ﬂexibility in tackling high-dimensional problems on complex-geometry domains. The train-
+ing points for fPINNs can be arbitrarily distributed in the spatio-temporal domain. We
+3
+===============
+distinguish two groups of points: the training points and the points that help to calculate
+the fractional derivatives at the training points, which we term as the “auxiliary" points. We
+will explain the concept of auxiliary points in Section 3.3.
+(3) Same code for solving forward and inverse problems.Minimum changes are needed
+to transform the forward problem code to an inverse problem code. We just need to add the
+parameters to be identiﬁed in inverse problem to the list of parameters to be optimized in
+the forward problem without changing anything else [1].
+We demonstrate the eﬀectiveness of fPINNs by solving 1D, 2D, and 3D fractional ADEs for
+forward and inverse problems. We consider the fractional derivatives with respect to temporal and
+spatial variables. Speciﬁcally, we solve space-, time-, and space-time- fractional ADEs. To the best
+of our knowledge, we make the ﬁrst attempt to solve the forward and the inverse problems for space-
+time-fractional ADEs deﬁned in complex-geometry domains. For forward problems, there have
+been some works on solving 3D space-fractional ADEs. In [36, 37, 38, 39], only the 3D extension
+of the Riesz space-fractional derivatives is considered, which diﬀers from the directional fractional
+Laplacian of our interest; in [40], Riesz fractional Laplacian is ﬁrst regularized by singularity
+subtraction and then approximated by using trapezoidal rule. Speciﬁcally, in [40], equispaced
+nodes are required in order to make fast Fourier transform available; however, the method may
+be diﬃcult to extend to non-equispaced nodes which have to be considered for a BB forcing. For
+inverse problems, little is known about 3D space-time-fractional ADEs with a fractional Laplacian,
+despite some existing works on 1D and 2D problems [41, 42, 43, 44, 45, 46]. We note that the
+authors in [23] employed GP regression to identify the parameters in a multi-dimensional fractional
+Laplacian diﬀusion problems, but the fractional Laplacian was deﬁned on an unbounded domain,
+namely Rd with spatial dimension d. Here, we consider the much more complex problem of a
+fractional Laplacian deﬁned on a bounded domain.
+The paper is organized as follows. In Section 2, we deﬁne forward and inverse problems for
+fractional ADEs. In Section 3, we ﬁrst introduce the standard PINNs and then propose fPINNs.
+In the same section, we also review the ﬁnite diﬀerence schemes for approximating the fractional
+derivatives. In Section 4, we demonstrate the eﬀectiveness of fPINNs using numerical examples.
+We ﬁrst show the convergence rates of fPINNs and subsequently analyze the convergence in terms
+of four sources of errors, showing the solution accuracy for forward and inverse problems, followed
+by a discussion on the inﬂuence of noise in the data. Finally, we conclude the paper in Section 5.
+2 Fractional advection-diﬀusion equations (ADEs)
+We consider the following fractional ADE deﬁned on a bounded domainΩ assuming zero boundary
+conditions:
+∂γu(x,t)
+∂tγ = −c(−∆)α/2u(x,t) −v·∇u(x,t) + fBB(x,t), x∈Ω ⊂RD,t ∈(0,T],
+u(x,t) = 0, x∈∂Ω,
+u(x,0) = g(x), x∈Ω.
+(1)
+The solutionu(x,t) is also assumed to be identically zero in the exterior ofΩ. The left-hand-side
+of the above equation is a time-fractional derivative of orderγ, which is deﬁned in the Caputo
+sense [47]:
+∂γu(x,t)
+∂tγ = 1
+Γ(1 −γ)
+∫ t
+0
+(t−τ)−γ∂u(x,τ)
+∂τ dτ, 0 <γ ≤1, (2)
+where Γ(·) is the gamma function. As γ →1 the time-fractional derivative reduces to the ﬁrst
+derivative. The ﬁrst term on the right-hand-side is a fractional Laplacian, which is deﬁned in the
+sense of directional derivatives [48, 49]:
+(−∆)α/2u(x,t) = Γ
+(1−α
+2
+)
+Γ
+(D+α
+2
+)
+2π
+D+1
+2
+∫
+||θ||2=1
+Dα
+θu(x,t)dθ, θ∈RD, 1 <α ≤2, (3)
+where ||·||2 is theL2 norm of a vector. The symbolDα
+θ denotes the directional fractional diﬀer-
+ential operator, whereθ is the diﬀerentiation direction vector. A review of this operator and its
+discretization will be given in Section 3.3. Asα →2 the fractional Laplacian (3) reduces to the
+4
+===============
+standard Laplaican ‘−∆’. In Problem (1)v is the mean-ﬂow velocity andfBB is the BB forcing
+term whose values are only known at scattered spatio-temporal coordinates. In considering appli-
+cations in groundwater contaminant transport, the fractional ordersγ and α have been restricted
+to (0,1) and (1,2), respectively. Also, for simplicity we consider zero boundary conditions.
+The forward problem is formulated as: Given the fractional orders α and γ, the diﬀusion
+coeﬃcient c, the ﬂow velocityv, the BB forcing termfBB, as well as the initial and boundary
+conditions, we solve Problem (1) for the concentration ﬁeld u(x,t). On the other hand, the
+inverse problem is deﬁned as: Given the initial-boundary conditions, the BB forcing termfBB,
+and additional concentration measurements at the ﬁnal timeu(x,T) = hBB(x), we solve Problem
+(1) for the fractional orders α and γ, the diﬀusion coeﬃcient c, the ﬂow velocity v, and the
+concentration ﬁeldu(x,t). We could also consider scattered measurements in time, but here we
+investigate a more challenging case having only available data at the ﬁnal time.
+3 Methodology
+3.1 Physics-Informed Neural Networks (PINNs)
+To introduce the idea behind PINNs, we start with a 1D integer-order diﬀusion equation with zero
+boundary conditions:
+∂u(x,t)
+∂t = ∂2u(x,t)
+∂x2 + fBB(x,t), (x,t) ∈(0,1) ×(0,1],
+u(x,0) = g(x),
+u(0,t) = u(1,t) = 0.
+(4)
+Based on whether or not we enforce the initial-boundary conditions, there are three ways to
+construct the approximate solution ˜u(x,t) to the equation. In the ﬁrst case, we can directly
+assume the approximate solution to be an output of NN, namely,˜u(x,t) = uNN(x,t; µ). The NN
+here plays the role of surrogate model that approximates the mapping from the spatio-temporal
+coordinates to the solution of equation. The NN is parameterized by its weights and biases that
+constitute the parameter vectorµ; see Fig. 2 for a simple NN with a single hidden layer. Note
+that in the numerical examples of the paper, we adopt NNs with multiple hidden layers. In the
+PINNs, we expect to optimize the NN parametersµsuch that the resulting approximate solution
+will satisfy both the equation and the initial-boundary conditions as close as possible [1]. In
+the second case, we can choose a form of the approximate solution that satisﬁes the boundary
+conditions automatically, namely, ˜u(x,t) = ρ(x)uNN(x,t; µ), where ρ(0) = ρ(1) = 0 and the
+auxiliary functionρ(x) is pre-selected. Provided that the initial condition functiong(x) is a WB
+function, the third case is to write the approximate solution as˜u(x,t) = tρ(x)uNN(x,t; µ) +g(x),
+where ρ(0) = ρ(1) = 0. This approximate solution satisﬁes both initial and boundary conditions
+automatically. In this paper, we only focus on the third case, which yields a succinct form of loss
+function. It is straightforward to consider the other two cases.
+5
+===============
+Figure 2: Deﬁning a simple NNuNN(x,t; µ). A fully connected NN with a single hidden layer
+consisting of three neurons. Each input of the hidden layer,xi, is a linear transform of the inputs
+of the input layer:x1 = W1x+ W4t+ b1, x2 = W2x+ W5t+ b2, andx3 = W3x+ W6t+ b3. Each
+output of the hidden layer,yi, is obtained after a nonlinear transformφof the inputs:yi = φ(xi) for
+i= 1,2,3. There are some candidate activation functionsφ(·) such as rectiﬁed linear unit (ReLU),
+sigmoid function, and hyperbolic function; in this paper, we adopt the third one. The ﬁnal output
+is the linear transform of the outputs of the hidden layer:uNN(x,t) = W7y1 + W8y2 + W9y3 + b4.
+The weightsWi’s and biasesbi’s constitute the parameter vectorµ.
+The loss function of PINNs for the forward problem with the approximate solution
+˜u(x,t) = tρ(x)uNN(x,t; µ) + g(x) (5)
+is deﬁned as the mean-squared-error of the equation residual:
+L(µ) = 1
+N
+N∑
+k=1
+(∂˜u(xk,tk)
+∂t −∂2 ˜u(xk,tk)
+∂x2 −fBB(xk,tk)
+)2
+. (6)
+We use N training points {(xk,tk)},k = 1 ,2,··· ,N in the spatio-temporal domain to obtain
+the equation residual information. Each training point is an independent input vector[x,t]T of
+the NN plotted in Fig. 2. We minimize the loss function with respect toµ and we refer to this
+minimization procedure as “training". The distribution of training points has certain impact on the
+ﬂexibility of PINNs. Fig. 3 shows two diﬀerent ways to select the training points. The lattice-like
+training points are exactly the same as the ﬁnite diﬀerence grid points, which are equispaced in the
+spatio-temporal domain. The scattered training points can be taken from certain quasi-random
+sequences, such as the Sobol sequences or the Latin hypercube sampling. The advantage of the
+scattered training points is that they provide more ﬂexiblity for high-dimensional problems on
+irregular domains. Therefore, we will adopt the scattered training points in most examples of the
+paper except the cases where we compare fPINN to FDM.
+6
+===============
+Figure 3:Two distributions of training points of PINNs for 1D time-dependent diﬀusion equation.
+Left: lattice-like training points coinciding with ﬁnite diﬀerence grid. Right: Scattered training
+points drawn from a quasi-random sequence.
+We employ automatic diﬀerentiation in PINNs to compute the temporal and spatial derivatives
+of ˜u(x,t) in the loss function (6). To compute these derivatives, we have to evaluate the derivatives
+of uNN(x,t; µ) ﬁrst. We consider ∂uNN(x,t)
+∂t as an example, omittingµ in uNN for simplicity of
+notation. From the caption of Fig. 2, we know that
+∂uNN(x,t)
+∂t = W7
+∂y1(x,t)
+∂t + W8
+∂y2(x,t)
+∂t + W9
+∂y3(x,t)
+∂t
+∂yi(x,t)
+∂t = ∂φ(xi(x,t))
+∂xi
+∂xi(x,t)
+∂t = ∂φ(xi(x,t))
+∂xi
+Wk(i), i = 1,2,3,
+(7)
+where k(1) = 4 , k(2) = 5 , and k(3) = 6 . The chain rule is used here to calculate∂yi(x,t)/∂t.
+For multiple hidden layers, the chain rule is employed in the automatic diﬀerentiation to compute
+the derivatives hierarchically from the output layer to the input layer, which turns out to be
+rather eﬃcient for very deep NNs. Nevertheless, there are some cases where the classical chain
+rule does not work. A typical example is the fractional derivatives of our interest, whose chain
+rule, if any, takes the form of inﬁnite series [50, 51, 52]; see Appendix A for comparison of chain
+rules for the integer-order and the fractional derivatives. Even worse, the backward propagation
+in computing the gradients of loss function with respect to weights and biases has to use the
+classical chain rule repeatedly for the integer-order derivatives, which for fractional derivatives is
+computationally prohibitive. To bypass the automatic diﬀerentiation for fractional derivatives, we
+replace the fractional diﬀerential operators with their discrete versions and then incorporate the
+discrete schemes into the loss function of PINNs. We refer to the resulting PINNs as fPINNs.
+3.2 Fractional PINNs (fPINNs)
+Before proceeding with the inverse problem, we ﬁrst consider the forward problem of the form
+L{u(x,t)}= fBB(x,t), (x,t) ∈Ω ×(0,T],
+u(x,0) = g(x), x∈Ω,
+u(x,t) = 0, x∈∂Ω,
+(8)
+where g(·) is assumed to be a WB initial condition function. The approximate solution is chosen
+as
+˜u(x,t) = tρ(x)uNN(x,t; µ) + g(x), (9)
+such that it satisﬁes the initial-boundary conditions automatically.L{·}is a linear or nonlinear
+operator. Here we considerL= ∂γ
+∂tγ + c(−∆)α/2 + v·∇, and we divide the component operators
+of Linto two categoriesL= LAD + LnonAD. The ﬁrst category includes the operators that can
+7
+===============
+be automatically diﬀerentiated (AD) using the classical chain rule. In other words, we have
+LAD :=
+
+
+
+v·∇, α ∈(1,2), γ ∈(0,1),
+∂
+∂t + v·∇, α ∈(1,2), γ = 1,
+−∆ + v·∇, α = 2, γ ∈(0,1).
+(10)
+The second category includes those operators that cannot be automatically diﬀerentiated, say,
+LnonAD = ∂γ
+∂tγ + c(−∆)α/2 for α ∈ (1,2),γ ∈ (0,1). For LnonAD, we can discretize it using
+standard numerical methods such as ﬁnite diﬀerence, ﬁnite element, or spectral methods, but here
+we focus on the FDM. We denote byLFDM the FDM-discretization version ofLnonAD and then
+deﬁne the loss functionLFW of fPINNs for the forward problem as
+LFW (µ) = 1
+|Ξ|
+∑
+(x,t)∈Ξ
+[LFDM{˜u(x,t)}+ LAD{˜u(x,t)}−fBB(x,t)]2 , (11)
+where |Ξ|represents the number of training points in the training setΞ ⊂Ω ×(0,T]. We also note
+that ifLnonAD vanishes, fPINNs reduce to PINNs. The training procedure of fPINNs for forward
+problems is to minimize the loss function with respect toµ in order to obtain the best network
+parameters µopt. Then, we can use the trained NN to make predictions at arbitrary test points
+(xtest,ttest), namely,˜u(xtest,ttest; µopt).
+On the other hand, the inverse problem takes the form
+Lξ{u(x,t)}= fBB(x,t), (x,t) ∈Ω ×(0,T],
+u(x,0) = g(x), x∈Ω,
+u(x,t) = 0, x∈∂Ω,
+u(x,t) = hBB(x,t), (x,t) ∈Ω ×{t= T},
+(12)
+where the PDE parametersξ and the concentration ﬁeldu(·) are both to be recovered from the
+boundary and initial-ﬁnal conditions. The loss function for the inverse problems is similar to that
+for the forward problems except that a ﬁnal condition mismatch term is added and that the PDE
+parameters ξare jointly optimized with the network parametersµ. Speciﬁcally, the loss function
+LINV for the inverse problem we consider is
+LINV (µ,ξ= {α,γ,c, v}) = w1 · 1
+|Ξ1|
+∑
+(x,t)∈Ξ1
+[Lα,γ,c
+FDM{˜u(x,t)}+ Lv
+AD{˜u(x,t)}−fBB(x,t)]2
++ w2 · 1
+|Ξ2|
+∑
+(x,t)∈Ξ2
+[˜u(x,t) −hBB(x,t)]2 ,
+(13)
+where in the current loss function we assumeα ∈(1,2) and γ ∈(0,1). Ξ1 ⊂Ω ×(0,T) and
+Ξ2 ⊂Ω ×{t = T}are two distinct sets of training points, andw1 and w2 are pre-ﬁxed weight
+factors that determine the relative contribution of each term. Optimizing the loss function yields
+the identiﬁed fractional ordersαopt and γopt, the diﬀusion coeﬃcient copt, the ﬂow velocityvopt,
+and the network parametersµopt. The concentration ﬁeld is recovered to be˜u(xtest,ttest; µopt).
+3.3 Finite diﬀerence schemes for fractional derivatives
+For α ∈(1,2) and γ ∈(0,1), the FDM-based discrete operator for the fractional ADE (1) is
+LFDM = Lγ
+∆t + cLα
+∆x. To approximate the time-fractional derivative in the equation, we adopt
+the commonly used ﬁnite diﬀerenceL1 scheme [53, 54], as follows
+∂γ˜u(x,t)
+∂tγ ≈Lγ
+∆t˜u(x,t) := 1
+Γ(2 −γ)(∆t)γ
+{
+−c⌈λt⌉−1 ˜u(x,0) + c0 ˜u(x,t)
++
+⌈λt⌉−1∑
+k=1
+(c⌈λt⌉−k −c⌈λt⌉−k−1)˜u(x,k∆t)
+
+
+, (14)
+where cl = (l+ 1)1−γ −l1−γ. The temporal step is∆t = t/⌈λt⌉≈ 1/λ, where ⌈·⌉is the ceiling
+function, and the constant factorλ determines the step size. The truncating error forL1 scheme
+8
+===============
+is (∆t)2−γ [53]. Given the spatial location x, we see from the scheme that the time-fractional
+derivative of ˜u(x,t) evaluated at timet depends on all the values of˜u(x,t) evaluated at all the
+previous time steps0,∆t,2∆t,··· ,t. We call the current timet and the previous timesk∆t the
+training and auxiliary points, respectively. There are⌈λt⌉+ 1 auxiliary points corresponding to
+the training point t. The use of λ can allow scattered training points for both temporal and
+spatial discretizations. Fig. 4 (a) uses triangles to represent the auxiliary points for computing the
+time-fractional derivatives. If the equation includes also space-fractional derivatives, we need to
+consider the auxiliary points in spatial directions, which are shown by squares in Fig. 4.
+(a) 1D problem
+ (b) 2D problem
+Figure 4: Scattered training points and auxiliary points for fPINNs.(a) Training and auxiliary
+points for the 1D space-time-fractional problem. (b) Auxiliary points for three diﬀerent training
+points for 2D space-time-fractional problem deﬁned on a unit disk (for ﬁxedt). The training points
+are located at the centers of clusters of auxiliary points. A total of 15 Gauss-Legendre points are
+used in approximating
+∫2π
+0 (·)dθ in (−∆)α/2, and∆x≈1/λ= 0.05.
+The ﬁnite diﬀerence scheme for the fractional Laplacian is more complicated than that for the
+time-fractional derivative. It is the key step to discretize the directional fractional derivative in the
+fractional Laplacian. The deﬁnition of the Riemann-Liouville directional derivative of a suﬃciently
+properly deﬁned functionw(x) is (α∈(1,2)) [55, 48]
+Dα
+θw(x) = 1
+Γ(2 −α) (θ·∇)2
+∫ +∞
+0
+ξ1−αw(x−ξθ)dξ, x,θ∈RD, (15)
+where the diﬀerentiation direction is deﬁned asθ= cos θ= ±1 where θ= 0 or π for the 1D case,
+θ= [cos θ,sin θ] ,θ ∈[0,2π) for the 2D case, andθ= [sin φcos θ,sin φsin θ,cos φ] ,θ ∈[0,2π) ,φ ∈
+[0,π] for the 3D case. The symbol∇denotes the gradient operator, andθ·∇represents the inner
+product of two vectors. For instance, we have for 2D caseθ·∇ = cos θ∂/∂x + sinθ∂/∂y. If w(x)
+is deﬁned on a bounded domainΩ and vanishes in the exterior of the domain, the derivative can
+be rewritten as
+Dα
+θw(x) = 1
+Γ(2 −α) (θ·∇)2
+∫ d(x,θ,Ω)
+0
+ξ1−αw(x−ξθ)dξ, x ∈Ω ⊂RD, (16)
+where the integral upper limitd, termed as backward distance [48], is the distance of the pointx
+to the boundary ofΩ in the direction of−θ. The distanced satisﬁes x−d(x,θ,Ω)θ∈∂Ω.
+Unless stated otherwise, we adopt the shifted vector Grunwald-Letnikov (GL) formula to ap-
+proximate the directional fractional derivative [48]:
+Dα
+θ˜u(x,t) = 1
+(∆x)α
+⌈λd(x,θ,Ω)⌉∑
+k=1
+(−1)k
+(α
+k
+)
+˜u(x−(k−1)∆xθ,t) + O(∆x), (17)
+where the spatial step is∆x= d(x,θ,Ω)/⌈λd(x,θ,Ω)⌉≈ 1/λ. Each training point(x,t) has the
+auxiliary points (x−k∆xθ,t) that change in space for ﬁxed time. After substituting the above
+formula in the fractional Laplacian deﬁnition (3) and then applying the quadrature rule to the
+9
+===============
+integral with respect toθ, we can discretize the fractional Laplacian as
+(−∆)α/2 ˜u(x,t) = Cα,D
+∫
+||θ||2=1
+Dα
+θ˜u(x,t)dθ≈Lα
+∆x˜u(x,t)
+:= Cα,D
+∫
+||θ||2=1
+
+
+
+1
+(∆x)α
+⌈λd(x,θ,Ω)⌉∑
+k=1
+(−1)k
+(α
+k
+)
+˜u(x−(k−1)∆xθ,t)
+
+
+dθ
+=
+
+
+
+Cα,1
+∑2
+j=1
+1
+(∆x)α
+∑⌈λd(x,θj,Ω)⌉
+k=1 (−1)k(α
+k
+)
+˜u(x−(k−1)∆xθj,t) ( D= 1)
+Cα,2
+∑Nθ
+j=1
+J2νj
+(∆x)α
+∑⌈λd(x,θj,Ω)⌉
+k=1 (−1)k(α
+k
+)
+˜u(x−(k−1)∆xθj,t) ( D= 2)
+Cα,3
+∑Nφ
+i=1
+∑Nθ
+j=1
+J3ωiνj
+(∆x)α
+∑⌈λd(x,θij,Ω)⌉
+k=1 (−1)k(α
+k
+)
+˜u(x−(k−1)∆xθij,t) ( D= 3)
+, (18)
+where Cα,D =
+Γ(1−α
+2 )Γ(D+α
+2 )
+2π
+D+1
+2
+and the determinant of Jacobian matrix isJ2 = 1 for the polar-
+Cartesian transformation and J3 = sin φi for the spherical-Cartesian transformation. The dif-
+ferentiation directions in the 1D, 2D and 3D cases are deﬁned as {θ1 = 1 ,θ2 = −1}, θj =
+[cos(θj),sin(θj)] for θj ∈(0,2π] and θij = [sin φicos θj,sin φisin θj,cos φi] for θj ∈(0,2π],φi ∈
+[0,π], respectively. ωi and νj are the Gauss-Legendre quadrature weights andφi and θj are the
+corresponding quadrature points. Here we take 15 quadrature points for the 2D case (Nθ = 15)
+and 8 ×8 quadrature points for the 3D case (Nθ = Nφ = 8), which are suﬃcient to approximate
+accurately the integral with respect to the diﬀerentiation direction. Fig. 4 (b) provides an example
+of the distribution of the auxiliary points corresponding to three training points for 2D problems.
+We see that the collection of the auxiliary points for three distinct training points diﬀers from each
+other.
+4 Numerical examples
+In this section we demonstrate the performance of fPINNs in solving forward and inverse problems
+of fractional ADEs. The eﬀects of four types of numerical errors inﬂuencing the solution conver-
+gence are discussed in Section 4.1. The solution accuracy for forward problems in diﬀerent spatial
+dimensions is also demonstrated in the same subsection. In Section 4.2, the solutions to inverse
+problems with synthetic data are shown, followed by examples with noisy data in Section 4.3.
+The fabricated solutions for time-dependent problems are given in Table 1. The analytical
+forms of the space-fractional and the time-fractional derivatives of the fabricated solutions are
+given in [56] and [57], respectively. The auxiliary functionρ(·) in the approximate solution (9) is
+taken asρ(x) = 1 −∥x∥2
+2. We consider theL2 relative error of the solution predicted by fPINNs:
+{∑
+k[u(xtest,k,ttest,k) −˜u(xtest,k,ttest,k)]2}1
+2
+{∑
+k[u(xtest,k,ttest,k)]2}
+1
+2
+, (19)
+where uand ˜uare fabricated and approximate solutions, respectively, and(xtest,k,ttest,k) denotes
+the k-th test point. In the examples for which we compare fPINN and FDM, the test points for
+fPINN are selected as the ﬁnite diﬀerence grid; in the examples for which only fPINN is considered,
+the test points are chosen to be roughly 1000 points drawn from Sobol sequences.
+10
+===============
+Table 1: Fabricated solutions and their fractional derivatives for time-dependent problems, where
+γ ∈(0,1] and α∈(1,2]. Ea,b(·) is the Mittage-Leﬄer function deﬁned byEa,b(t) = ∑∞
+k=0
+tk
+Γ(ak+b) .
+Fora= b= 1, it reduces toet.
+Domain u(x,t)
+(∂γ
+∂tγ + c(∆)α/2)
+u(x,t)
+1D unit interval
+{x|x2 ≤1}
+x(1 −x2)1+ α
+2 e−t −t1−γE1,2−γ(−t)x(1 −x2)1+ α
+2
++cΓ(α+3)
+6
+[
+3 −(3 + α)x2]
+xe−t
+2D unit disk
+{x|||x||2
+2 ≤1}
+(1 −||x||2
+2)1+ α
+2 e−t −t1−γE1,2−γ(−t)(1 −||x||2
+2)1+ α
+2
++c2αΓ(α
+2 + 2)Γ(2+α
+2 )
+[
+1 −(1 + α
+2 )||x||2
+2
+]
+e−t
+3D unit sphere
+{x|||x||2
+2 ≤1}
+(1 −||x||2
+2)1+ α
+2 e−t −t1−γE1,2−γ(−t)(1 −||x||2
+2)1+ α
+2
++c2αΓ(α
+2 + 2)Γ(3+α
+2 )Γ(1.5)−1 [
+1 −(1 + α
+2 )||x||2
+2
+]
+e−t
+We wrote the fPINN code in Python, and employed the Tensorﬂow to take advantage of its
+automatic diﬀerentiation capability. We also used the extended stochastic gradient descent Adam
+algorithm [58] to optimize the loss function. Unless stated otherwise, the learning rate, the number
+of iterations for the Adam algorithm, the number of hidden layers, and the number of neurons in
+each hidden layer, are ﬁxed to be5×10−4, 105, 4, and 20, respectively. The strategy for initializing
+NN parameters is given by [59].
+4.1 Forward problems
+4.1.1 Numerical convergence
+To study the convergence of the fPINN approximation, we start with the 1D fractional Poisson
+problem:
+(−∆)α/2u(x) = f(x), x ∈(0,1) (20)
+with the boundary conditionsu(0) = u(1) = 0. In the 1D case, the directional fractional Laplacian
+(3) reduces to(−∆)α/2 := 1
+2 cos(πα/2)
+(
+Dα
+0+ + Dα
+1−
+)
+, where Dα
+0+ and Dα
+1− are the left- and right-
+sided Riemann-Liouville fractional derivatives deﬁned on the bounded interval[0,1], respectively.
+They correspond to the directional fractional derivativesDα
+θ (16) with the diﬀerentiation direc-
+tion θ = ±1, the spatial dimensionD = 1, and the backward distancesd(x,1,[−1,1]) = x and
+d(x,−1,[−1,1]) = 1 −x. It should also be noted that we here assume a WB forcing term instead
+of a BB one in order not to deteriorate FDM solution accuracy.
+The ﬁrst fabricated solution we consider isu(x) = x3(1 −x)3, which is smooth and hence the
+high-order GL formulas are valid; see Appendix B for the GL formulas of up to third-order. The
+corresponding forcing term is [60]
+f(x) = 1
+2 cos(πα/2)
+[ Γ(4)
+Γ(4 −α)(x3−α + (1 −x)3−α) − 3Γ(5)
+Γ(5 −α)(x4−α + (1 −x)4−α)
++ 3Γ(6)
+Γ(6 −α)(x5−α + (1 −x)5−α) − Γ(7)
+Γ(7 −α)(x6−α + (1 −x)6−α)
+]
+.
+(21)
+Recalling that training and auxiliary points are generally distinct in the ﬁnite diﬀerence schemes
+of fPINNs, we considerN−1 lattice-like training pointsxj = j
+N for j = 1,2,··· ,N −1 as well as a
+parameter λthat controls the number of auxiliary points. We do not need to place training points
+on the boundary since the approximate solution˜u(x) = x(1 −x)uNN(x; µ) satisﬁes the boundary
+conditions automatically. Under this setup and considering the ﬁrst-order shifted GL formula, we
+11
+===============
+can write the loss function of fPINNs for problem (20) as
+L(µ) = 1
+N −1
+N−1∑
+j=1
+
+
+
+1
+2 cos(απ/2)
+
+
+⌈λd(xj,1,[0,1])⌉∑
+k=0
+(−1)k
+(α
+k
+)
+˜u
+(
+xj −(k−1) d(xj,1,[0,1])
+⌈λd(xj,1,[0,1])⌉
+)
++
+⌈λd(xj,−1,[0,1])⌉∑
+k=0
+(−1)k
+(α
+k
+)
+˜u
+(
+xj + (k−1) d(xj,−1,[0,1])
+⌈λd(xj,−1,[0,1])⌉
+)
+−f(xj)
+
+
+
+2
+. (22)
+Noting that the backward distances ared(xj,1,[0,1]) = j
+N and d(xj,−1,[0,1]) = N−j
+N , we rewrite
+the above loss function as
+L(µ) = 1
+N −1
+N−1∑
+j=1
+
+
+
+1
+2 cos(απ/2)
+
+
+⌈λj
+N ⌉∑
+k=0
+(−1)k
+(α
+k
+)
+˜u
+(
+xj −(k−1)
+j
+N
+⌈λj
+N⌉
+)
++
+⌈λ(N−j)
+N ⌉∑
+k=0
+(−1)k
+(α
+k
+)
+˜u
+(
+xj + (k−1)
+N−j
+N
+⌈λ(N−j)
+N ⌉
+)
+−f(xj)
+
+
+
+2
+. (23)
+It follows that forλ= N the above GL ﬁnite diﬀerence scheme reduces to the scheme considered
+in the FDM. Actually, the FDM discretizes the equation as
+1
+2 cos(απ/2)
+[ j∑
+k=0
+(−1)k
+(α
+k
+)
+ˆu
+(
+xj −(k−1) 1
+N
+)
++
+N−j∑
+k=0
+(−1)k
+(α
+k
+)
+ˆu
+(
+xj + (k−1) 1
+N
+)]
+= f(xj)
+(24)
+forj = 1,2,··· ,N−1, whereˆu(·) denotes the ﬁnite diﬀerence solution. To facilitate the comparison
+with the FDM, we letλ = N for the current fabricated solution. Denoting byAFD the ﬁnite
+diﬀerence matrix obtained after rearranging the coeﬃcients in equations (24), we rewrite the linear
+system of the FDM as
+AFD
+
+
+ˆu(x1)
+ˆu(x2)
+...
+ˆu(xN−1)
+
+
+=
+
+
+f(x1)
+f(x2)
+...
+f(xN−1)
+
+
+. (25)
+Forλ= N, the loss function for the fPINNs is
+L(µ) = MSE
+
+
+AFD
+
+
+˜u(x1)
+˜u(x2)
+...
+˜u(xN−1)
+
+
+−
+
+
+f(x1)
+f(x2)
+...
+f(xN−1)
+
+
+
+
+, (26)
+where MSE(v) denotes the mean squared error of a vectorv. From (26) and (25) we see that if
+arbitrary machine precision is accessible in solving linear systems and if the optimization error is
+negligible, then we can ﬁnd an approximate solution of fPINNs such that˜u(xj) = ˆu(xj),∀j and
+L(µ) = 0. However, in practice: (1) given machine precision, say, double precision, the MSE for
+the FDM, i.e.,MSE(AFD ˆu−f) can reach the squared machine precision, namely10−32, and (2)
+due to optimization error, the MSE for fPINNs is much larger than that for the FDM (the lowest
+MSE we obtained is10−14). The loss function for fPINNs is high-dimensional and non-convex. For
+a moderate size of NN, say, a NN with 4 hidden layers (the depth of the NN is 5) and 20 neurons in
+each layer (the width of the NN is 20), we have more than 1000 parameters to be optimized. There
+are multiple local minima for the loss function, and the gradient-based optimizer almost surely
+gets stuck in one of the local minima [61]; ﬁnding global minima is a NP-hard problem [62, 63].
+In Fig. 5 we compare the solutions of fPINNs against FDM. We run the fPINN code 10 times,
+each time trying diﬀerent initializations for the network weights and biases (namelyµ) in order to
+12
+===============
+reduce the eﬀect of the multiple local minima. Due to the sensitivity to the initializations for the
+NN parameters, we plot the mean and one-standard-deviation band for the solution errors from
+the 10 runs, which we adopt as a new metric of convergence. To ensure the best performance
+of fPINNs, we consider diﬀerent learning rates of the Adam optimization algorithm:10−3, 10−4,
+10−5, and10−6. The corresponding iteration numbers are105, 106, 107, and107. For each learning
+rate, we run the code 10 times and thus we totally run the code 40 times. The solid black line in
+Fig. 5 shows the relative error corresponding to the lowest loss within the 40 runs.
+10-4
+10-3
+10-2
+10-1
+ 10  100  1000
+(a)L2 relative error
+N (=λ)
+FDM
+NN (10-3, 105)
+NN (10-4, 106)
+NN (10-5, 107)
+NN (10-6, 107)
+NN (lowest loss)
+10-4
+10-3
+10-2
+10-1
+ 10  100  1000 10-6
+10-5
+10-4
+10-3
+10-2
+ 10  100  1000
+(b)
+N (=λ)
+FDM
+NN (10-3, 105)
+NN (10-4, 106)
+NN (10-5, 107)
+NN (10-6, 107)
+NN (lowest loss)
+10-6
+10-5
+10-4
+10-3
+10-2
+ 10  100  1000 10-8
+10-7
+10-6
+10-5
+10-4
+10-3
+10-2
+10-1
+ 10  100  1000
+(c)
+N (=λ)
+FDM
+NN (10-3, 105)
+NN (10-4, 106)
+NN (10-5, 107)
+NN (10-6, 107)
+NN (lowest loss)
+10-8
+10-7
+10-6
+10-5
+10-4
+10-3
+10-2
+10-1
+ 10  100  1000
+Figure 5: Convergence for a smooth fabricated solution. 1D fractional Poisson equation with the
+fabricated solution u(x) = x3(1 −x)3 and α = 1.5. Convergence for the ﬁrst- (a), second- (b),
+and third- (c) order GL formulas versus the spatial step∆x = 1 /λ = 1 /N. The dashed lines
+correspond to the FDML2 relative errors. The colored lines and shaded regions correspond to
+diﬀerent learning rates (say10−4 in the ﬁgure legend) and numbers of iterations (say106 in the
+ﬁgure legend) for the mean values and one-standard-deviation bands for theL2 relative error,
+respectively. The solid black line denotes the errors corresponding to the lowest losses within all
+the learning rates cases.
+We observe from Fig. 5 that for a fewer number of training points (a smallN), the fPINN yields
+very close solution accuracy to that of the FDM, whereas for a larger number of training points,
+the relative error of the fPINN saturates while at the same time its uncertainty increases. From
+the loss function (23), we observe that as the number of training pointsN increases, the number
+of terms in the loss function increases. The diﬃculty in minimizing a complex loss function is
+responsible for the saturation of the error for a largeN. For ﬁxedN, the complexity of the loss
+function is also increased when a higher order GL formula is considered. The higher the order is,
+the earlier the error saturates.
+13
+===============
+10-12
+10-10
+10-8
+10-6
+10-4
+10-2
+100
+100 101 102 103 104 105 106 107
+(a)
+# Iterations
+N = 10
+FDM
+MSE loss
+L2 relative error
+10-7
+10-6
+10-5
+10-4
+10-3
+10-2
+10-1
+100
+100 101 102 103 104 105 106 107
+(b)
+# Iterations
+N = 20
+FDM
+MSE loss
+L2 relative error
+Figure 6: Bad local minimum can produce good approximate solution. 1D fractional Poisson equa-
+tion with the fabricated solutionu(x) = x3(1 −x)3 and α = 1.5. MSE loss andL2 relative error
+of 10 training points (a) and 20 training points (b) versus the number of optimization iterations.
+Third-order GL formula is considered. The blue solid and red dashed lines are the loss and relative
+error, respectively. The black dashed line is the FDM error. The fPINNs code is only run once
+with the learning rate10−6.
+The solution relative error does not decrease monotonically as optimization iteration progresses.
+For example, Fig. 6 shows the MSE loss and the relative error corresponding to the rightmost
+subplot of Fig. 5 withN = 10 and N = 20 and learning rate10−6. In Fig. 6 (a), between4 ×104
+and 106 iterations, the optimizer can reach a local minimum for which the fPINN achieves lower
+error than the FDM. Then, after106 iterations, the optimizer can reach a better local minimum
+for which the relative error returns to that of the FDM. In Fig. 6 (b), changing the number of
+training pointes from 10 to 20 increases the optimized loss from10−13 to 10−7. More than 107
+iterations are needed to make the error of the fPINN return to that of the FDM.
+We can explain the observations in Fig. 5 systematically by analyzing four types of errors.
+These errors include thediscretization error(from the GL formula approximation), thesampling
+error (from a limited number of training points), theNN approximation error(from not suﬃciently
+deep and wide NN), and theoptimization error (from failing to ﬁnd the global minimum due to
+complexity of loss function). The parametersλ and N determine the discretization and sampling
+errors, respectively. For the current fabricated solution, we letλ = N and thus these two errors
+are positively correlated. Since the fPINN and the FDM yield similar solution accuracy for small
+N, the NN approximation error is negligible. For largeN or λ the optimization error dominates
+because the loss function becomes too complex to be optimized well.
+We will continue checking the eﬀects of the four aforementioned errors. We consider a fabricated
+solution with less regularity u(x) = x(1 −x2)α/2 with the corresponding forcing term f(x) =
+Γ(α+ 2)x. Unlike the previous fabricated solution case, whereλ= N, we consider the lattice-like
+training points but takeλ diﬀerent from the number of training points,N. We ﬁx the sampling
+and the NN approximation errors by ﬁxingN and depth and width of a NN. Fig. 7 (a) shows that
+the discretization error dominates for smallλuntil the optimization error increases suﬃciently and
+ﬁnally dominates. In Fig. 7 (b), we ﬁx the discretization and NN approximation errors and see
+that reducing the sampling error (increasingN) indeed makes the fPINN as accurate as the FDM.
+The asymptotic behavior of the error implies that there seems to be an eﬀective number of training
+points, which happens whenN and λ are comparable.
+14
+===============
+10-3
+10-2
+10-1
+ 10  100  1000
+(a)L2 relative error
+λ
+FDM
+N=20
+N=100
+N=500
+10-3
+10-2
+10-1
+ 10  100  1000
+(b)L2 relative error
+N
+λ=20 λ=100 λ=500
+Figure 7: Convergence for a non-smooth fabricated solution. 1D fractional Poisson equation with
+the fabricated solutionu(x) = x(1 −x2)α/2 and α= 1.5. (a) Relative error versus the parameter
+λ for ﬁxed number of training pointsN and (b) relative error versusN for ﬁxedλ. The dashed
+lines correspond to the FDM solution error. The colored lines and shaded regions correspond to
+mean values and one-standard-deviation bands of the fPINNs, respectively.
+We also study the eﬀect of the NNapproximation errorby altering the depth and width of NN.
+Fig. 8 shows the mean and standard deviation of the relative error for diﬀerent values of depth and
+width. We see that the depth has a larger impact on the solution accuracy than the width. Larger
+depth yields slightly higher accuracy but also higher uncertainty. Fig. 9 demonstrates somewhat
+extreme cases for very deep or wide NNs. Large error and uncertainty are observed for large
+depth and width, which could be caused by overﬁtting (due to inadequate training points) and
+optimization issues. As the depth increases from 20 to 40, the error grows signiﬁcantly, whereas as
+the width increases, the error saturates. This indicates again that the depth has larger impact on
+the solution accuracy than the width. From Fig. 9 we can also observe that given other conditions,
+such asN, λ, learning rate, and iteration number, there exist an optimal depth and width for NN.
+(a) Mean (%)
+ 2  3  4  5  6  7  8
+Depth
+ 20
+ 30
+ 40
+ 50
+ 60Width
+ 0.8
+ 0.9
+ 1
+ 1.1
+ 1.2
+ 1.3
+ 1.4
+ 1.5
+ 1.6
+(b) Std (10-3)
+ 2  3  4  5  6  7  8
+Depth
+ 20
+ 30
+ 40
+ 50
+ 60Width
+ 0
+ 0.5
+ 1
+ 1.5
+ 2
+ 2.5
+ 3
+ 3.5
+ 4
+ 4.5
+Figure 8:Eﬀect of NN architecture on the error. 1D fractional Poisson equation with the fabricated
+solution u(x) = x(1 −x2)α/2 (α = 1.5), N = 100, andλ = 200. The mean (a) and the standard
+deviation (b) of theL2 relative error versus NN depth and width. The learning rate is taken as
+10−3.
+15
+===============
+ 0.01
+ 0.1
+ 0  10  20  30  40
+(a)
+L2 relative error
+Depth
+Width = 10
+ 0.01
+ 0.1
+ 1  10  100  1000
+(b)
+L2 relative error
+Width
+Depth = 2
+Figure 9:Eﬀect of extreme values of depth and width on the error. 1D fractional Poisson equation
+with the fabricated solutionu(x) = x(1 −x2)α/2 (α= 1.5), N = 100, andλ= 200. Errors ofufor
+a narrow NN (a) and a shallow NN (b). The learning rate is taken as10−3.
+4.1.2 Solution accuracy for time-dependent problems
+For the aforementioned time-independent problems, we introduced a new metric of convergence to
+represent both the meanL2 relative error and standard deviation due to randomized initializations
+of NN parameters in training. For time-dependent problems, however, we remove the one-standard
+deviation bands in the following ﬁgures and simply show the relative error corresponding to the
+lowest loss in order to simplify the plots. However, we note that there still exist large standard
+deviations for a large training set (largeN) or a large number of auxiliary points (largeλ).
+We consider two cases: (1) WB forcing and (2) BB forcing. In the ﬁrst case, we compare the
+fPINN with the FDM in terms of relative error. We denote byλt the parameterλin the temporal
+discretization (14) and byλx the parameterλ in the spatial discretization (18). The global errors
+for the FDM areO(∆t+∆x), O((∆t)2−γ+(∆x)2), andO((∆t)2−γ+(∆x)) for the 1D space-, time-,
+and space-time-fractional ADEs, respectively. To facilitate the comparison, we selectλt = 1/∆t
+and λx = 1/∆x, where∆tand ∆xare the temporal and spatial step sizes for the FDM. To ensure
+a constant convergence rate for the FDM, we let the temporal and spatial step sizes be related. For
+example, for the 1D space-time-fractional ADE, enforcing∆x = (∆t)2−γ yields the convergence
+rate 2 −γ with respect to∆t. Lattice-like and scattered training points are both considered in the
+fPINNs. The lattice-like points are taken exactly the same as the ﬁnite diﬀerence gridpoints, and
+the scattered training points are ﬁxed to 100 points drawn from the Sobol sequences.
+16
+===============
+102
+t = 1/ t and x= t
+10-3
+10-2
+L2 relative error
+1D space-fractional ADE
+Fractional PINNs
+ (100 scattered training points)
+Fractional PINNs
+(2 x t lattice-like training points)
+FDM (2 x t finite difference grid points)
+(a)
+102
+t=1/ t and x = ( t)(2- )/2
+10-4
+10-3
+10-2
+L2 relative error
+1D time-fractional ADE
+Fractional PINNs
+(100 scattered training points)
+Fractional PINNs
+(2 x t lattice-like training points)
+FDM
+(2 x t finite difference grid points) (b)
+100 101 102 103
+t=1/ t and x = ( t)2-
+10-5
+10-4
+10-3
+10-2
+10-1
+100
+L2 relative error
+1D space-time-fractional ADE
+Fractional PINNs
+(100 scattered training points)
+Fractional PINNs
+(2 x t lattice-like training pionts)
+FDM (2 x t finite difference grid points)
+(c)
+Figure 10:Comparison of solution accuracy of the FDM and the fPINNs with scattered and lattice-
+like training points.(a) 1D space-fractional ADE withα= 1.5 and γ = 1. (b) 1D time-fractional
+ADE with α = 2 and γ = 0 .5. (c) 1D space-time-fractional ADE with α = 1 .5 and γ = 0 .5.
+The diﬀusion coeﬃcient is c = 1 .0 and the velocity isv = 0 . The fabricated solution and the
+corresponding forcing are given in Table 1. In the FDM, backward diﬀerence and central diﬀerence
+are employed to approximate the temporal derivative in the space-fractional ADE and the spatial
+derivative in the time-fractional ADE, respectively.
+.
+Fig. 10 shows the convergence of the 1D space-, time-, and space-time-fractional ADEs against
+the number of auxiliary points in temporal discretization. Since the fabricated solution has much
+lower regularity in space than in time, the spatial discretization error dominates for the three
+cases. Fig. 10 (a) shows the convergence for the 1D space-fractional ADE. The fPINN and the
+FDM yield close convergence rates, because the spatial discretization error dominates and the two
+methods have the same spatial discretization scheme. The lattice-like training points yield slightly
+lower accuracy than the FDM since the optimization error dominates, and they produce slightly
+higher accuracy than the scattered training points due to the presence of sampling error since the
+number of scattered training points is much lower than that of lattice-like ones. Fig. 10 (b) shows
+the convergence for the 1D time-fractional ADE. The temporal discretization errors for the fPINN
+and the FDM are comparable and negligible compared to the spatial numerical error. The spatial
+errors are diﬀerent for the two methods. In the fPINN, the spatial discretization error is zero as
+automatic diﬀerentiation is employed to analytically derive the derivatives; the spatial numerical
+error mainly stems from optimization. For a small number of auxiliary points in time discretization,
+i.e., a smallλt, the loss function is simple and the optimization error has little impact. Hence the
+fPINN outperforms the FDM. For a largeλt the optimization error has large impact. We can also
+see that the sampling error matters for the smallλt, which explains why the lattice-like training
+points yield higher solution accuracy. Fig. 10 (c) demonstrates the convergence for the 1D space-
+time fractional ADE. Similar to the 1D space-fractional ADE, the spatial discretization error still
+dominates. Unlike the space-fractional ADE, the current ADE includes the temporal discretization
+17
+===============
+and thus has more complicated loss function. The optimization error seems larger than that for
+the space-fractional ADE. We do not consider the lattice-like training points case forλt >100 for
+the sake of computational cost. Forλt = 200, we haveλx = 1/∆x = 1/0.0051.5 ≈2828. There
+are 2 ·200 ·2828 ≈106 training points. As a result of not using mini-batch in the current training,
+handling such a large number of training points will be time-consuming. Additionally, we do not
+consider the scattered training points case forλt < 10, since the ﬁrst-order shifted GL formula
+does not work for a large step size if the training point is close to the boundary.
+Although the fPINNs seem less attractive than the FDM in terms of solution accuracy for the
+WB forcing, they are more promising for the BB forcing. Fig. 11 compares the two methods for the
+BB forcing. We observe that both methods obtain higher accuracy with the increasing number of
+observation points. The fPINN is superior to the FDM, especially for sparse observations (N <50).
+The low accuracy of the FDM is caused by the interpolation error for the forcing term. The fPINN
+directly employs the forcing values at scattered training points and no interpolation is needed.
+102
+t = 1/ t and x = t
+10-3
+10-2
+10-1
+100
+101
+L2 Relative error
+FDM (N=10)
+fPINNs (N=10)
+FDM ( N=20)
+fPINNs (N=20)
+FDM ( N=50)
+fPINNs (N=50)
+(a) 10,20,and 50 observations
+102
+t = 1/ t and x = t
+10-3
+10-2
+10-1
+L2 Relative error
+FDM (N=100)
+fPINNs (N=100)
+FDM (N=400)
+fPINNs (N=400)
+FDM (N=1000)
+fPINNs (N=1000) (b) 100, 400, and 1000 observations
+Figure 11: Comparison of the FDM and the fPINNs for 1D space-time-fractional problem with
+a black-box forcing termfBB. Sparse (left) and dense (right) observations for the forcing term.
+The fabricated solutionu(x,t) = x(1 −x2)1+α/2 exp(−t) is considered. The fractional orders are
+α = 1 .5 and γ = 0 .5. The scattered training points are considered in fPINNs. The diﬀusion
+coeﬃcient is c= 1.0 and the velocity isv= 0.1. A total of 100 scattered training points are taken
+for fPINNS, which are drawn from the Sobol sequences. In the FDM,L1 scheme, ﬁrst-order GL
+formula, and backward diﬀerence are employed to approximate the time-fractional derivative, the
+space-fractional derivative, and the advection term, respectively.
+So far very little work has been reported on the FDM for solving 2D and 3D fractional ADEs
+with directional fractional Laplacian. Hence, below we only show the results of fPINNs without
+comparison with the FDM. Table 2 shows the relative errors for 2D and 3D time-dependent prob-
+lems. We run the fPINN code ﬁve times and select the error corresponding to the lowest loss.
+We observe the relative errors from10−4 to 10−3, which are suﬃciently low. Fig. 12 displays the
+contour plots of the absolute errors of the solutions in comparison with the fabricated solutions.
+18
+===============
+Table 2: L2 relative errors for 2D and 3D fractional ADEs with the fabricated solutions given in
+Table 1. The fractional orders are set to be (1)α= 2.0,γ = 0.5 for the time-fractional ADE, (2)
+α= 1.5,γ = 1.0 for the space-fractional ADE, and (3)α= 1.5,γ = 0.5 for the space-time-fractional
+ADE. Other PDE parameters arec = 1.0 and vx = vy(= vz) = 0 .1. For 2D problems, we take
+λx = 1000 and/or λt = 400. For 3D problems, we takeλx = 400 and/or λt = 200. We take 200
+and 400 scattered training points for 2D and 3D problems, respectively. All the points are drawn
+from the Sobol sequences. First-order GL formula is used.
+2D 3D
+Time-fractional ADE 3.537e-4 7.068e-4
+Space-fractional ADE 1.066e-3 2.359e-3
+Space-time-fractional ADE 1.241e-3 2.758e-3
+(a) 2D domain
+ (b) 2D solution
+(c) 3D domain
+ (d) 3D solution
+Figure 12: fPINNs accuracy in multi-dimensional simulations of space-time-fractional ADEs with
+the fabricated solutions given in Table 1. (a) Unit disc computational domain. (b) exact solution
+(left)andthecorrespondingabsoluteerror(right). (c)unitspherecomputationaldomain. (d)exact
+solution (left) and the corresponding absolute error (right). The parameter setups are exactly the
+same as those of Table 2.
+4.2 Inverse problems with synthetic data
+By using the fPINNs we can solve inverse problems with almost the same coding eﬀort as solving
+forward problems. We can employ the same code to solve both forward and inverse problems, since
+for an inverse problem code we only need to add the PDE parameters to the list of the parameters
+to be optimized without changing other parts of forward problem code. Increasing the dimension
+of the parameter space will complicate the loss function and thus make the optimization problem
+more diﬃcult. Non-convexity of the loss function requires a multi-started search strategy. We run
+the inverse problem code 10 times with randomized initializations for both the PDE and network
+parameters.
+In the domainΩ ×(0,T) we choose|Ξ1|= 100, 200, and 400 training points (from the Sobol
+sequences) for 1D, 2D, and 3D problems, respectively. In the domainΩ ×{t= T}we select|Ξ2|=
+20, 40, and 80 additional training points (from Latin hypercube sampling) for the 1D, 2D, and 3D
+19
+===============
+problems, respectively. In addition, to obtain an unconstrained optimization problem, we search a
+transformed parameter space[α0,γ0,c0,v0] ∈RD+3 derived by the following transforms
+α= 0.5 tanh (α0) + 1.5 ∈(1,2),
+γ = 0.5 tanh (γ0) + 0.5 ∈(0,1),
+c= exp (c0) ∈(0,+∞),
+v= exp (v0) ∈(0,+∞)D.
+(27)
+Noting thatfBB and hBB are not identically zero, we choose the weight factorsw1 and w2 in the
+loss function (13) as
+w1 = 100
+1
+|Ξ1|
+∑
+(x,t)∈Ξ1 f2
+BB(x,t)), (28)
+and
+w2 = 1
+1
+|Ξ2|
+∑
+(x,t)∈Ξ2 h2
+BB(x,t)). (29)
+Since there are no established criteria to determine the weightsw1 and w2, we choose them in our
+examples by trial and error.
+In Fig. 13, we demonstrate the trajectories of searching the parameter space for the 1D space-
+fractional ADE. We show two cases with a bad initialization and a good initialization. The bad
+and good initializations produce slow and fast convergence behaviors, respectively. By using a
+good initialization, we can even identify six PDE parameters of the 3D space-time-fractional ADE
+very well, as shown in Fig. 14. Some strategies can be exploited to select a good initialization.
+For instance, we can ﬁrst solve the inverse problem using smallλand N as well as a small number
+of optimization iterations. This preliminary result is a low-ﬁdelity one since the solution accuracy
+is not high due to large errors of discretization, sampling and optimization. Then, we can use the
+optimized parameters from the low-ﬁdelity problem as the good initialization.
+0 2 4 6 8 10
+Iteration number 104
+0
+0.2
+0.4
+0.6
+0.8
+1
+1.2
+1.4
+1.6Parameter values
+1D space-fractional ADE (bad initializations)
+Identified space-fractional order 
+Identified diffusion coefficient c
+Identified flow velocity vx
+True 
+True c
+True vx
+(a)
+0 2 4 6 8 10
+Iteration number 104
+0
+0.2
+0.4
+0.6
+0.8
+1
+1.2
+1.4
+1.6
+1.8Parameter values
+1D space-fractional ADE (good initializations)
+Identified 
+Identified c
+Identified vx
+True 
+True c
+True vx (b)
+Figure 13: 1D inverse problem with the fabricated solution given in Table 1. Parameter evolution
+as the iteration of optimizer progresses: 1D space-fractional ADE with (a) a bad initialization and
+(b) a good initialization. The parameters for auxiliary points are taken asλx = 400 and λt = 200.
+The ﬁrst-order GL formula is used.
+20
+===============
+0 2 4 6 8 10
+Iteration number 104
+0
+0.2
+0.4
+0.6
+0.8
+1
+1.2
+1.4
+1.6Parameter values
+3D space-time-fractional ADE
+Space-fractional order
+Diffusion coefficient
+x- velocityy- velocityz- velcoity
+Time-fractional order
+Figure 14:3D inverse problem with the fabricated solution given in Table 1: Parameter evolution as
+the iteration of optimizer progresses: 3D space-time fractional ADE. The parameters for auxiliary
+points are taken asλx = 400 and λt = 200. The ﬁrst-order GL formula is used.
+We summarize the solutions to all the time-dependent inverse problems in Table 3. We can
+observe that both the PDE parameters and the concentration ﬁeldu are very well recovered.
+Table 3: Identiﬁed parameters and relative errors of the predicted concentration ﬁeldufor inverse
+problems with synthetic data. “TF”, “SF”, and “STF” are the abbreviations for time-fractional,
+space-fractional, and space-time fractional, respectively. We takeλx = 400 and/or λt = 200 for all
+the cases. The mean-ﬂow velocity is denoted byv= [vx,vy,vz]T for the 3D case.
+True parameters Identiﬁed parameters Erroru
+1D TF-ADE γ = 0.5,c = 1,vx = 0.1 γ = 0.512,c = 0.999,vx =
+0.102
+9.82e-4
+2D TF-ADE γ = 0.5,c = 1,vx = 0.1,vy =
+0.2
+γ = 0.505,c = 1.000,vx =
+0.0973,vy = 0.202
+5.430e-4
+3D TF-ADE γ = 0.5,c = 1,vx = 0.1,vy =
+0.2,vz = 0.3
+γ = 0.485,c = 0.998,vx =
+0.100,vy = 0.203,vz = 0.298
+8.127e-4
+1D SF-ADE α= 1.5,c = 1,vx = 0.1 α= 1.476,c = 1.027,vx =
+0.101
+1.750e-3
+2D SF-ADE α= 1.5,c = 1,vx = 0.1,vy =
+0.2
+α= 1.494,c = 1.00,vx =
+0.0951,vy = 0.203
+1.379e-3
+3D SF-ADE α= 1.5,c = 1,vx = 0.1,vy =
+0.2,vz = 0.3
+α= 1.490,c = 1.011,vx =
+0.0984,vy = 0.197,vz = 0.303
+1.346e-3
+1D STF-ADE α= 1.5,γ = 0.5,c = 1,vx =
+0.1
+α= 1.501,γ = 0.511,c =
+0.998,vx = 0.103
+1.405e-3
+2D STF-ADE α= 1.5,γ = 0.5,c = 1,vx =
+0.1,vy = 0.2
+α= 1.5,γ = 1.496,c =
+0.504,vx = 0.0945,vy =
+0.199
+1.734e-3
+3D STF-ADE α= 1.5,γ = 0.5,c = 1,vx =
+0.1,vy = 0.2,vz = 0.3
+α= 1.496,γ = 0.498,c =
+1.00,vx = 0.0997,vy =
+0.199,vz = 0.298
+1.592e-3
+21
+===============
+4.3 Forward and inverse problems using noisy data
+Finally, we want to examine the eﬀect of noisy data on system identiﬁcation. To this end, for 1D
+problems, we add Gaussian white noise to the forcing term for the forward problemfnoise(x,t) =
+fBB(x,t) + N(0,σ2
+f), where σf = r·fBB(x,t) and to the ﬁnal observation ofu for the inverse
+problem unoise(x,T) = hBB(x,T) + N(0,σ2
+u), whereσu = s·hBB(x,T). All other parameters are
+the same as those in the noise-free cases. We employ theL2 regularization to smooth the noise,
+i.e., we add to the loss function (13) aL2 norm of the vector formed by all weights and biases of
+NN, namelyδ||µ||2
+2, where the regularization strength is chosen to beδ= 10−4.
+Fig. 15 (a) shows the inﬂuence of noise on solutions to the forward problem. We see that
+even though the forcing term is contaminated byr= 5% noise, the fPINNs can still attain nearly
+1% relative error. Additionally, at least 40 training points or sensors are needed to recover the
+concentrationﬁeldwithroughly 1% accuracyunder 5% noise. Fig.15(b)displaysthefouridentiﬁed
+parameters from noisy ﬁnal observations with up to s = 20% noise. The parameters exhibit
+diﬀerent sensitivities to noise level and number of sensors. The time-fractional orderγ is most
+sensitive to the aforementioned two factors. To accurately identifyγ under a large amount of
+noise, we need to have a large number of sensors, say, at least 100 sensors for the current example.
+In contrast, the velocityv is least sensitive to the two factors, so we can use a small number of
+sensors to recover the transport velocity ﬁled if it is the only quantity to be identiﬁed.
+Adding noise tofBB or hBB has diﬀerent eﬀect on the accuracy of parameter identiﬁcation
+due to their corresponding separate contributions to the loss function. In the current example, the
+PDE residual has larger contribution than the ﬁnal observation mismatch to the loss function and
+thus the noise forfBB will exert larger negative eﬀect on the solution accuracy than the noise for
+hBB. This explains why we can only add up to 10% noise tofBB in the forward problem but we
+can add up to 20% noise tohBB in the inverse problem.
+20 40 60 80 100
+Number of training points
+10-3
+10-2
+10-1
+L2 relative error
+1D space-time fractional ADE
+No noise
+5% noise
+10% noise
+(a) Forward problem
+20 40 60 80 100
+Number of training points (N)
+0
+0.2
+0.4
+0.6
+0.8
+1
+1.2
+1.4
+1.6Identified parameters
+True 
+No noise
+10% noise
+20% noise
+True 
+No noise
+10% noise
+20% noise
+20 40 60 80 100
+Number of training points (N)
+0
+0.2
+0.4
+0.6
+0.8
+1
+1.2
+1.4Identified parameters
+True c
+No noise
+10% noise
+20% noise
+True v
+No noise
+10% noise
+20% noise (b) Inverse problem
+Figure 15: Inﬂuence of noise on solutions to forward and inverse problems. (a) Forward problem
+of 1D space-time fractional ADE with Gaussian white noise added to the forcing termfBB. The
+PDE parameters are set to beα = 1.5,γ = 0.5,c = 1.0 and v = 0.1. (b) Inverse problem of 1D
+space-time fractional ADE with the Gaussian white noise added to the ﬁnal observationhBB. The
+L2 regularization with the regularization strength10−4 is employed to smooth the noise. NN and
+PDE parameters are initialized to the same values for varied noise levels and numbers of training
+points. For both forward and inverse problems, the parameters for auxiliary points are taken as
+λx = λt = 500.
+5 Summary and discussion
+Physics-informed neural networks (PINNs) consist of an uninformed feedforward neural network
+and another network induced by the physical law in the form of PDE. While previous work has
+focusedoninteger-orderPDEs, herefortheﬁrsttimeweimplementaPINNthatencodesfractional-
+order PDEs, speciﬁcally time-, space-, and space-time-fractional advection-diﬀusion equations
+22
+===============
+(ADEs). To this end, we employ numerical diﬀerentiation formulas from fractional calculus to rep-
+resent the fractional operators while we use automatic diﬀerentiation to represent the integer-order
+operators; we refer to this as fPINN. This framework is general and can be also applied to solution
+of general integral, diﬀerential, and integro-diﬀerential equations. In this mixed representation,
+the discretization, sampling, NN approximation, and optimization errors all aﬀect jointly the con-
+vergence of fPINNs. Considering the 1D fractional Poisson problem, we study two diﬀerent cases
+based on the distribution of training and ﬁnite diﬀerence discretization points: (I)N lattice-like
+training points coinciding withλ= N (for the computational interval of unit length) discretization
+points, and (II) other combinations of training and discretization points with arbitrary values of
+N and λ. Here, we refer to discretization points as auxiliary points. In the ﬁrst case, the sampling
+and the discretization errors are positively correlated since the training and the auxiliary points
+belong to the same group of points. For a few training points, the discretization (or sampling)
+error dominates, while the NN approximation and the optimization errors are negligible. When
+the number of training points increases, the optimization error dominates and the relative error
+of solution saturates. In the second case, the discretization and the sampling errors are generally
+diﬀerent. For ﬁxed sampling error, the discretization error dominates for a few auxiliary points.
+For ﬁxed discretization error, the sampling error dominates for a few training points. For a large
+number of auxiliary or training points, the optimization error dominates. The NN approximation
+error depends on the NN architecture and there exist optimal depth and width for NN, but we
+did not pursue such systematic studies here. In addition, the optimization error stems from the
+non-convexity of the loss function and the optimization algorithm setup such as the learning rate
+and the number of iterations. Speciﬁcally, optimizing the loss function will almost surely converge
+to local minima [61] as ﬁnding the global minimum is NP-hard [62, 63]. The inﬂuences of the above
+errors are summarized comprehensively in Table 4.
+Table 4: Analysis of four types of errors that inﬂuence solution convergence for 1D fractional
+Poisson problem. N is the number of training points;l is the length of spatial domain;λ is the
+parameter determining the number of auxiliary points;✓ represents that the corresponding error
+dominates; ψ →, ψ ↓and ψ ↑indicate that the value ofψ is ﬁxed, relatively small and relatively
+large, respectively. ✓(A) means that the error dominates under the condition A. The ﬁgure
+numbers in the parentheses show where the conclusion comes from.
+Error Sources Case I: Lattice-like
+training points andN = lλ
+Case II: Other cases
+Discretization λ ✓ (N ↓, Fig. 5) ✓ (N →, λ↓, Fig. 7)
+Sampling N ✓ (λ→, N ↓, Fig. 7)
+NN approximation NN architecture (Figs. 8 and 9)
+Optimization
+Loss function,
+learning rate,
+iteration number, ...
+✓ (N ↑,λ ↑, Figs. 5 and 6)
+As a data-driven approach, the fPINNs are capable of preserving high solution accuracy even
+when the forcing terms are black-box (BB) functions. As a mesh-free method, the fPINNs can
+easily handle complex-geometry computational domains in high-dimensional space. We show that
+for both BB forcing and spherical computational domains the fPINNs can solve forward and inverse
+problems accurately. More generally, it is straightforward to consider in the fPINN representation
+other numerical methods instead of the Grunwald-Letnikov (GL) ﬁnite diﬀerence schemes consid-
+ered in this paper. For instance, we can use the ﬁnite element method (FEM) in fPINNs. As an
+example, we consider the 1D steady-state fractional diﬀusion problem [64]:
+( ∂
+∂xDα−1
+0+ − ∂
+∂xDα−1
+1−
+)
+u(x) = f(x), x ∈(0,1),α ∈(1,2),
+u(0) = u(1) = 0,
+(30)
+23
+===============
+where the notation ofDα−1
+0+ and Dα−1
+1− is the same as that in Eq.(20). Assuming the approximate
+solution to be˜u(x) = x(1 −x)uNN(x; µ) and integrating both hand sides of the equation with a
+weight functionNj(x), which is a shape function corresponding to thej-th node, we obtain the
+loss function of fPINNs:
+L(µ) =
+∑
+j
+[∫ 1
+0
+( ∂
+∂xDα−1
+0+ − ∂
+∂xDα−1
+1−
+)
+˜u(x)Nj(x)dx−
+∫ 1
+0
+f(x)Nj(x)dx
+]2
+=
+∑
+j
+[
+−
+∫ 1
+0
+(
+Dα−1
+0+ −Dα−1
+1−
+)
+˜u(x)∂Nj(x)
+∂x dx−
+∫ 1
+0
+f(x)Nj(x)dx
+]2
+,
+(31)
+where the second summation is derived via integration by parts. The fractional derivatives of the
+approximate solution˜u can still be approximated by using GL formulas and the integrals
+∫1
+0 (·)dx
+can be evaluated by using Gauss quadrature. Thej-th node corresponds to thej-th training point,
+and the nodes from the unstructured mesh correspond to scattered training points. It should be
+noted that, however, if the forcing termf(x) is a BB function with only sparse observations, the
+evaluation of integral
+∫1
+0 fBB(x)Nj(x)dx will be less accurate.
+Despite its utility in handling sparse and noisy data and its ﬂexibility in solving integral and/or
+diﬀerential equations, the fPINNs still have some limitations. First, convergence cannot be guar-
+anteed due to the optimization error. Second, the computational cost is generally larger than that
+of the FDM when the two methods are both available for the same problem, as shown in Table 5.
+In future work we will investigate the form of loss function in order to avoid excessive local min-
+ima. To this end, we could change the NN architecture including the activation function type, NN
+width/depth, and connections between diﬀerent hidden layers such as cutting and adding certain
+connections. We can tune these attributes of NN architecture automatically by leveragingmeta-
+learning techniques [65, 66]. On the other hand, we will investigate other available optimization
+algorithms such as in references [67, 68] in order to expedite ﬁnding better local minima.
+Table 5: Comparison of computational cost for the FDM and the fPINNs for time-dependent
+problems. In case I, the ﬁnite diﬀerence grid is(ilx/Nx,jlt/Nt) for i = 0 ,1,··· ,Nx and j =
+0,1,··· ,Nt where lx and lt are the length of spatial and temporal intervals, respectively;M is
+iteration number, P denotes the average number of auxiliary points for each training point,Nw
+represents the number of NN weights, andN means the number of training points. In case I,
+P ∼ Nx + Nt; in other cases, P ∼ Mθλx + λt, where Mθ is the number of Gauss-Legendre
+quadrature points in (18).
+Case I: Lattice-like training points
+Nx = lxλx,and Nt = ltλt
+Case II: Other cases
+FDM O(N3
+x) NA
+fPINNs O(MNxNtPNw) O(MNPN w)
+Acknowledgements
+We would like to acknowledge support from the Army Research Oﬃce (ARO) W911NF-18-1-
+0301, ARO MURI W911NF-15-1-0562, and the Department of Energy (DOE) DESC0019434,
+de-sc0019453.
+References
+[1] M Raissi, P Perdikaris, and GE Karniadakis. Physics-informed neural networks: A deep learn-
+ing framework for solving forward and inverse problems involving nonlinear partial diﬀerential
+equations. Journal of Computational Physics, 2018.
+24
+===============
+[2] DavidABenson, StephenWWheatcraft, andMarkMMeerschaert. Applicationofafractional
+advection-dispersion equation. Water Resources Research, 36(6):1403–1412, 2000.
+[3] HongGuang Sun, Yong Zhang, Wen Chen, and Donald M Reeves. Use of a variable-index
+fractional-derivative model to capture transient dispersion in heterogeneous media.Journal
+of Contaminant Hydrology, 157:47–58, 2014.
+[4] Wen Chen and Sverre Holm. Fractional laplacian time-space models for linear and nonlin-
+ear lossy media exhibiting arbitrary frequency power-law dependency. The Journal of the
+Acoustical Society of America, 115(4):1424–1430, 2004.
+[5] Bradley E Treeby and BT Cox. Modeling power law absorption and dispersion for acoustic
+propagation using the fractional laplacian.The Journal of the Acoustical Society of America,
+127(5):2741–2748, 2010.
+[6] Sverre Holm and Sven Peter Näsholm. Comparison of fractional wave equations for power law
+attenuation in ultrasound and elastography.Ultrasound in Medicine and Biology, 40(4):695–
+703, 2014.
+[7] Tieyuan Zhu and Jerry M Harris. Modeling acoustic wave propagation in heterogeneous
+attenuating media using decoupled fractional laplacians.Geophysics, 79(3):T105–T116, 2014.
+[8] Fangying Song, Chuanju Xu, and George Em Karniadakis. A fractional phase-ﬁeld model for
+two-phase ﬂows with tunable sharpness: Algorithms and simulations.Computer Methods in
+Applied Mechanics and Engineering, 305:376–404, 2016.
+[9] Vladimir V Uchaikin.Fractional derivatives for physicists and engineers, volume 2. Springer,
+2013.
+[10] Wen Chen. A speculative study of 2/ 3-order fractional laplacian modeling of turbulence:
+Some thoughts and conjectures. Chaos: An Interdisciplinary Journal of Nonlinear Science,
+16(2):023126, 2006.
+[11] Francesco Mainardi. Fractional calculus and waves in linear viscoelasticity: an introduction
+to mathematical models. World Scientiﬁc, 2010.
+[12] Steven L Brunton, Joshua L Proctor, and J Nathan Kutz. Discovering governing equations
+from data by sparse identiﬁcation of nonlinear dynamical systems.Proceedings of the National
+Academy of Sciences, page 201517384, 2016.
+[13] Samuel H Rudy, Steven L Brunton, Joshua L Proctor, and J Nathan Kutz. Data-driven
+discovery of partial diﬀerential equations.Science Advances, 3(4):e1602614, 2017.
+[14] Zichao Long, Yiping Lu, Xianzhong Ma, and Bin Dong. PDE-net: Learning PDEs from data.
+In Jennifer Dy and Andreas Krause, editors,Proceedings of the 35th International Conference
+on Machine Learning, volume 80 ofProceedings of Machine Learning Research, pages 3208–
+3216, Stockholmsmässan, Stockholm Sweden, 10–15 Jul 2018. PMLR.
+[15] R Gonzalez-Garcia, R Rico-Martinez, and IG Kevrekidis. Identiﬁcation of distributed param-
+eter systems: A neural net based approach.Computers & chemical engineering, 22:S965–S968,
+1998.
+[16] Guofei Pang, Paris Perdikaris, Wei Cai, and George Em Karniadakis. Discovering variable
+fractional orders of advection–dispersion equations from ﬁeld data using multi-ﬁdelity bayesian
+optimization. Journal of Computational Physics, 348:694–714, 2017.
+[17] Liang Yan and Ling Guo. Stochastic collocation algorithms using l_1-minimization for
+bayesian solution of inverse problems.SIAM Journal on Scientiﬁc Computing, 37(3):A1410–
+A1435, 2015.
+[18] Luis A Garcia and Abdalla Shigidi. Using neural networks for parameter estimation in ground
+water. Journal of Hydrology, 318(1-4):215–231, 2006.
+25
+===============
+[19] Vladimir I Gorbachenko, Tatiana V Lazovskaya, Dmitriy A Tarkhov, Alexander N Vasilyev,
+and Maxim V Zhukov. Neural network technique in some inverse problems of mathematical
+physics. InInternational Symposium on Neural Networks, pages 310–316. Springer, 2016.
+[20] Maziar Raissi, Paris Perdikaris, and George Em Karniadakis. Machine learning of linear
+diﬀerential equations using gaussian processes.Journal of Computational Physics, 348:683–
+693, 2017.
+[21] Dongkun Zhang, Lu Lu, Ling Guo, and George Em Karniadakis. Quantifying total uncertainty
+in physics-informed neural networks for solving forward and inverse stochastic problems.arXiv
+preprint arXiv:1809.08327, 2018.
+[22] Maziar Raissi and George Em Karniadakis. Hidden physics models: Machine learning of
+nonlinear partial diﬀerential equations.Journal of Computational Physics, 357:125–141, 2018.
+[23] Mamikon Gulian, Maziar Raissi, Paris Perdikaris, and George Karniadakis. Machine learning
+of space-fractional diﬀerential equations.arXiv preprint arXiv:1808.00931, 2018.
+[24] Tianping Chen and Hong Chen. Approximations of continuous functionals by neural networks
+with application to dynamic systems.IEEE Transactions on Neural Networks, 4(6):910–918,
+1993.
+[25] Maithra Raghu, Ben Poole, Jon Kleinberg, Surya Ganguli, and Jascha Sohl-Dickstein. On the
+expressive power of deep neural networks.arXiv preprint arXiv:1606.05336, 2016.
+[26] Lu Lu, Yanhui Su, and George Em Karniadakis. Collapse of deep and narrow neural nets.
+arXiv preprint arXiv:1808.04947, 2018.
+[27] Guofei Pang, Liu Yang, and George Em Karniadakis. Neural-net-induced gaussian process
+regression for function approximation and pde solution. arXiv preprint arXiv:1806.11187,
+2018.
+[28] MWMG Dissanayake and N Phan-Thien. Neural-network-based approximations for solv-
+ing partial diﬀerential equations. communications in Numerical Methods in Engineering,
+10(3):195–201, 1994.
+[29] B Ph van Milligen, V Tribaldos, and JA Jiménez. Neural network diﬀerential equation and
+plasma equilibrium solver.Physical review letters, 75(20):3594, 1995.
+[30] Isaac Elias Lagaris, Aristidis Likas, and Dimitrios I Fotiadis. Artiﬁcial neural networks for
+solving ordinary and partial diﬀerential equations.IEEE TRANSACTIONS ON NEURAL
+NETWORKS, 9(5):987, 1998.
+[31] Maziar Raissi, Alireza Yazdani, and George Em Karniadakis. Hidden ﬂuid mechanics: A
+navier-stokes informed deep learning framework for assimilating ﬂow visualization data.arXiv
+preprint arXiv:1808.04327, 2018.
+[32] Yoshua Bengio, Ian J Goodfellow, and Aaron Courville. Deep learning.Nature, 521(7553):436–
+444, 2015.
+[33] Lutz Prechelt. Automatic early stopping using cross validation: quantifying the criteria.
+Neural Networks, 11(4):761–767, 1998.
+[34] Geoﬀrey E Hinton, Nitish Srivastava, Alex Krizhevsky, Ilya Sutskever, and Ruslan R Salakhut-
+dinov. Improving neural networks by preventing co-adaptation of feature detectors.arXiv
+preprint arXiv:1207.0580, 2012.
+[35] Nitish Srivastava, Geoﬀrey Hinton, Alex Krizhevsky, Ilya Sutskever, and Ruslan Salakhut-
+dinov. Dropout: a simple way to prevent neural networks from overﬁtting.The Journal of
+Machine Learning Research, 15(1):1929–1958, 2014.
+[36] Silong Lu, Fred J Molz, and George J Fix. Possible problems of scale dependency in appli-
+cations of the three-dimensional fractional advection-dispersion equation to natural porous
+media. Water resources research, 38(9):4–1, 2002.
+26
+===============
+[37] HongWangandNingDu. Afastﬁnitediﬀerencemethodforthree-dimensionaltime-dependent
+space-fractional diﬀusion equations and its eﬃcient implementation.Journal of Computational
+Physics, 253:50–63, 2013.
+[38] Hong Wang and Ning Du. Fast alternating-direction ﬁnite diﬀerence methods for three-
+dimensional space-fractional diﬀusion equations.Journal of Computational Physics, 258:305–
+318, 2014.
+[39] MengZhao, HongWang, andAijieCheng. Afastﬁnitediﬀerencemethodforthree-dimensional
+time-dependent space-fractional diﬀusion equations with fractional derivative boundary con-
+ditions. Journal of Scientiﬁc Computing, 74(2):1009–1033, 2018.
+[40] Victor Minden and Lexing Ying. A simple solver for the fractional laplacian in multiple
+dimensions. arXiv preprint arXiv:1802.03770, 2018.
+[41] Ying Zhang and Xiang Xu. Inverse source problem for a fractional diﬀusion equation.Inverse
+problems, 27(3):035010, 2011.
+[42] Bangti Jin and William Rundell. An inverse problem for a one-dimensional time-fractional
+diﬀusion problem. Inverse Problems, 28(7):075010, 2012.
+[43] Luc Miller and Masahiro Yamamoto. Coeﬃcient inverse problem for a fractional diﬀusion
+equation. Inverse Problems, 29(7):075013, 2013.
+[44] Salih Tatar and Süleyman Ulusoy. A uniqueness result for an inverse problem in a space-time
+fractional diﬀusion equation.Electron. J. Diﬀer. Equ, 258:1–9, 2013.
+[45] William Rundell and Zhidong Zhang. Recovering an unknown source in a fractional diﬀusion
+problem. Journal of Computational Physics, 368:299–314, 2018.
+[46] Ngartelbaye Guerngar, Erkan Nane, and Süleyman Ulusoy. Inverse problem for a three-
+parameter space-time fractional diﬀusion equation.arXiv preprint arXiv:1810.01543, 2018.
+[47] A Anatolii Aleksandrovich Kilbas, Hari Mohan Srivastava, and Juan J Trujillo.Theory and
+applications of fractional diﬀerential equations, volume 204. Elsevier Science Limited, 2006.
+[48] Anna Lischke, Guofei Pang, Mamikon Gulian, Fangying Song, Christian Glusa, Xiaoning
+Zheng, Zhiping Mao, Wei Cai, Mark M Meerschaert, Mark Ainsworth, et al. What is the
+fractional laplacian? arXiv preprint arXiv:1801.09767, 2018.
+[49] Guofei Pang, Wen Chen, and Zhuojia Fu. Space-fractional advection–dispersion equations by
+the kansa method.Journal of Computational Physics, 293:280–296, 2015.
+[50] Igor Podlubny. Fractional diﬀerential equations: an introduction to fractional derivatives,
+fractional diﬀerential equations, to methods of their solution and some of their applications.
+Mathematics in science and engineering, 198:261–300, 1999.
+[51] Kai Diethelm.The analysis of fractional diﬀerential equations: An application-oriented expo-
+sition using diﬀerential operators of Caputo type. Springer Science & Business Media, 2010.
+[52] Vasily E Tarasov. On chain rule for fractional derivatives. Communications in Nonlinear
+Science and Numerical Simulation, 30(1-3):1–4, 2016.
+[53] Zhi-zhong Sun and Xiaonan Wu. A fully discrete diﬀerence scheme for a diﬀusion-wave system.
+Applied Numerical Mathematics, 56(2):193–209, 2006.
+[54] Bangti Jin, Raytcho Lazarov, and Zhi Zhou. An analysis of the l1 scheme for the subdiﬀusion
+equation with nonsmooth data.IMA Journal of Numerical Analysis, 36(1):197–221, 2015.
+[55] Stefan G Samko, Anatoly A Kilbas, and Oleg I Marichev. Fractional integrals and derivatives:
+theory and applications. 1993.
+[56] Bartłlomiej Dyda. Fractional calculus for power functions and eigenvalues of the fractional
+laplacian. Fractional calculus and applied analysis, 15(4):536–555, 2012.
+27
+===============
+[57] Rudolf Gorenﬂo, Anatoli˘ ı Aleksandrovich Kilbas, Francesco Mainardi, Sergei V Rogosin, et al.
+Mittag-Leﬄer functions, related topics and applications, volume 2. Springer, 2014.
+[58] Diederik P Kingma and Jimmy Ba. Adam: A method for stochastic optimization. arXiv
+preprint arXiv:1412.6980, 2014.
+[59] Xavier Glorot and Yoshua Bengio. Understanding the diﬃculty of training deep feedforward
+neural networks. InProceedings of the thirteenth international conference on artiﬁcial intelli-
+gence and statistics, pages 249–256, 2010.
+[60] Lijing Zhao and Weihua Deng. A series of high-order quasi-compact schemes for space frac-
+tional diﬀusion equations based on the superconvergent approximations for fractional deriva-
+tives. Numerical Methods for Partial Diﬀerential Equations, 31(5):1345–1381, 2015.
+[61] Jason D Lee, Max Simchowitz, Michael I Jordan, and Benjamin Recht. Gradient descent only
+converges to minimizers. InConference on Learning Theory, pages 1246–1257, 2016.
+[62] Avrim Blum and Ronald L Rivest. Training a 3-node neural network is np-complete. In
+Advances in neural information processing systems, pages 494–501, 1989.
+[63] Jiří Šíma. Training a single sigmoidal neuron is hard.Neural computation, 14(11):2709–2728,
+2002.
+[64] John Paul Roop. Computational aspects of fem approximation of fractional advection disper-
+sion equations on bounded domains in r2.Journal of Computational and Applied Mathematics,
+193(1):243–268, 2006.
+[65] Barret Zoph and Quoc V Le. Neural architecture search with reinforcement learning.arXiv
+preprint arXiv:1611.01578, 2016.
+[66] Chelsea Finn, Pieter Abbeel, and Sergey Levine. Model-agnostic meta-learning for fast adap-
+tation of deep networks.arXiv preprint arXiv:1703.03400, 2017.
+[67] Lihua Lei, Cheng Ju, Jianbo Chen, and Michael I Jordan. Non-convex ﬁnite-sum optimization
+via scsg methods. InAdvances in Neural Information Processing Systems, pages 2348–2358,
+2017.
+[68] ChenxinMa, JakubKonečn` y, MartinJaggi, VirginiaSmith, MichaelIJordan, PeterRichtárik,
+and Martin Takáč. Distributed optimization with arbitrary local solvers.Optimization Meth-
+ods and Software, 32(4):813–848, 2017.
+28
+===============
+AppendixA:Chainrulesforinteger-orderandfractionalderiva-
+tives
+The k-th order derivative of the composite functionf(g(t)) is given by (see Eq.(2.208) of [50])
+dkf(g(t))
+dtk = k!
+k∑
+n=1
+f(n)(g(t))
+∑ k∏
+r=1
+1
+ar!
+(g(r)(t)
+r!
+)ar
+, (A.1)
+where the second sum∑extends over all combinations of non-negative integersa1,a2,··· ,ak such
+that ∑k
+r=1 rar = k and ∑k
+r=1 ar = m.
+The chain rule for the Caputo fractional derivative (2) is as follows [51].
+dγf(g(t))
+dtγ = t−γ
+Γ(1 −γ)(f(g(t) −f(g(0)))
++
+∞∑
+k=1
+(γ
+k
+) k!tk−γ
+Γ(k−γ+ 1)
+k∑
+n=1
+f(n)(g(t))
+∑ k∏
+r=1
+1
+ar!
+(g(r)(t)
+r!
+)ar
+.
+(A.2)
+It is seen that the fractional chain rule includes an inﬁnite series∑∞
+k=1, which is computationally
+prohibitive when used in NN computations. For other types of fractional derivatives, particularly
+the fractional Laplacian, the corresponding chain rule even does not exist.
+Appendix B: Grunwald-Letnikov ﬁnite diﬀerence schemes
+Based on the stationary gridxj = (j−1)∆x for j = 1,2,··· ,N, we deﬁne the shifted GL ﬁnite
+diﬀerence operator for approximating the 1D fractional Laplacian
+(−∆)α/2u(xj) ≈δα
+∆x,pu(xj) := (∆x)−α
+j∑
+k=0
+(−1)k
+(α
+k
+)
+u(xj −(k−p)∆x)
++ (∆x)−α
+N−j∑
+k=0
+(−1)k
+(α
+k
+)
+u(xj + (k−p)∆x),
+(A.3)
+where we shiftpstep size(s) to guarantee the stability of the schemes. With the notationβ = 1−α
+2 ,
+the ﬁrst-, second-, and third-order GL formulas for approximating the 1D fractional Laplacian are
+as follows [60].
+(−∆)α/2u(xj) = δα
+∆x,1u(xj) + O(∆x),
+(−∆)α/2u(xj) = (1 −β)δα
+∆x,1u(xj) + βδα
+∆x,0u(xj) + O((∆x)2),
+(−∆)α/2u(xj) = (11 −6β)(1 −β)
+12 δα
+∆x,1u(xj) + −6β2 + 11β+ 1
+6 δα
+∆x,0u(xj)
++ (6β+ 1)(β−1)
+12 δα
+∆x,−1u(xj) + O((∆x)3).
+(A.4)
+29
+===============
